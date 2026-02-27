@@ -1,0 +1,10 @@
+# app_mitigations/west.yml:
+manifest:
+  remotes:
+    - name: zephyr_mitigations
+      url-base: https://github.com/HannahGress
+  projects:
+    - name: zephyr_mitigations
+      remote: zephyr_mitigations
+      revision: main
+      import: true
