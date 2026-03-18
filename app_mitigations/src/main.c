@@ -79,6 +79,7 @@ static int cmd_advertise(const struct shell *sh, size_t argc, char *argv[])
 	param.id = selected_id;
 	param.interval_min = BT_GAP_ADV_FAST_INT_MIN_2;
 	param.interval_max = BT_GAP_ADV_FAST_INT_MAX_2;
+	param.options = BT_LE_ADV_OPT_CONN;
 
 	// TODO whe implementing Filter Accept List
 	for (size_t argn = 2; argn < argc; argn++) {
@@ -723,6 +724,15 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 };
 
 
+
+// If the device has NoInputNoOutput as I/O Capability
+static struct bt_conn_auth_cb auth_cb_accept = {
+#if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
+	.pairing_accept = pairing_accept,
+#endif
+};
+
+// If the device has DisplayOnly as I/O Capability
 static struct bt_conn_auth_cb auth_cb_display = {
 	.passkey_display = auth_passkey_display,
 #if defined(CONFIG_BT_PASSKEY_KEYPRESS)
@@ -730,25 +740,24 @@ static struct bt_conn_auth_cb auth_cb_display = {
 #endif
 	.passkey_entry = NULL,
 	.passkey_confirm = NULL,
-	.oob_data_request = NULL,
 	.cancel = auth_cancel,
-	.pairing_confirm = auth_pairing_confirm,
+	//.pairing_confirm = auth_pairing_confirm, //evtl. kommt confirmation im Zusammenhang mit einer anderen I/O cap, wobei DisplayOnly eigentlich nie confirmen kann
 #if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
 	.pairing_accept = pairing_accept,
 #endif
 #if defined(CONFIG_BT_APP_PASSKEY)
-	.app_passkey = auth_app_passkey,
+	.app_passkey = auth_app_passkey, // darüber kann man sich streiten
 #endif
 };
 
+// If the device has DisplayYesNo as I/O Capability
 static struct bt_conn_auth_cb auth_cb_display_yes_no = {
 	.passkey_display = auth_passkey_display,
 	.passkey_entry = NULL,
-	.passkey_confirm = auth_passkey_confirm,
+	.passkey_confirm = auth_passkey_confirm, // if other pairing partner has a display, else pairing_confirm
 #if defined(CONFIG_BT_APP_PASSKEY)
 	.app_passkey = auth_app_passkey,
 #endif
-	.oob_data_request = NULL,
 	.cancel = auth_cancel,
 	.pairing_confirm = auth_pairing_confirm,
 #if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
@@ -756,6 +765,7 @@ static struct bt_conn_auth_cb auth_cb_display_yes_no = {
 #endif
 };
 
+// If the device has KeyboardOnly as I/O Capability
 static struct bt_conn_auth_cb auth_cb_input = {
 	.passkey_display = NULL,
 	.passkey_entry = auth_passkey_entry,
@@ -763,7 +773,6 @@ static struct bt_conn_auth_cb auth_cb_input = {
 #if defined(CONFIG_BT_APP_PASSKEY)
 	.app_passkey = auth_app_passkey,
 #endif
-	.oob_data_request = NULL,
 	.cancel = auth_cancel,
 	.pairing_confirm = auth_pairing_confirm,
 #if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
@@ -771,11 +780,14 @@ static struct bt_conn_auth_cb auth_cb_input = {
 #endif
 };
 
+// If the device has Keyboard and Display as I/O Capability,
+// but the pairing partner NoInputNoOutput
+// -> Association model Just Works, but device A can still
+// confirm the pairing
 static struct bt_conn_auth_cb auth_cb_confirm = {
 #if defined(CONFIG_BT_APP_PASSKEY)
 	.app_passkey = auth_app_passkey,
 #endif
-	.oob_data_request = NULL,
 	.cancel = auth_cancel,
 	.pairing_confirm = auth_pairing_confirm,
 #if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
@@ -783,6 +795,7 @@ static struct bt_conn_auth_cb auth_cb_confirm = {
 #endif
 };
 
+// If the device has all (Keyboard and Display)
 static struct bt_conn_auth_cb auth_cb_all = {
 	.passkey_display = auth_passkey_display,
 	.passkey_entry = auth_passkey_entry,
@@ -792,12 +805,6 @@ static struct bt_conn_auth_cb auth_cb_all = {
 #endif
 	.cancel = auth_cancel,
 	.pairing_confirm = auth_pairing_confirm,
-#if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
-	.pairing_accept = pairing_accept,
-#endif
-};
-
-static struct bt_conn_auth_cb auth_cb_status = {
 #if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
 	.pairing_accept = pairing_accept,
 #endif
@@ -823,8 +830,8 @@ static int cmd_auth(const struct shell *sh, size_t argc, char *argv[])
 		err = bt_conn_auth_cb_register(&auth_cb_display_yes_no);
 	} else if (!strcmp(argv[1], "confirm")) {
 		err = bt_conn_auth_cb_register(&auth_cb_confirm);
-	} else if (!strcmp(argv[1], "status")) {
-		err = bt_conn_auth_cb_register(&auth_cb_status);
+	} else if (!strcmp(argv[1], "accept")) {
+		err = bt_conn_auth_cb_register(&auth_cb_accept);
 	} else if (!strcmp(argv[1], "none")) {
 		err = bt_conn_auth_cb_register(NULL);
 	} else {
@@ -834,6 +841,7 @@ static int cmd_auth(const struct shell *sh, size_t argc, char *argv[])
 
 	if (err) {
 		shell_error(sh, "Failed to set auth handlers (%d)", err);
+
 	}
 
 	return err;
@@ -1133,7 +1141,7 @@ static int cmd_default_handler(const struct shell *sh, size_t argc, char **argv)
 
 
 SHELL_STATIC_SUBCMD_SET_CREATE(bt_cmds,
-	SHELL_CMD_ARG(init, NULL, "[no-settings-load], [sync]",
+	SHELL_CMD_ARG(init, NULL, HELP_NONE,
 		      cmd_init, 1, 2),
 	SHELL_CMD_ARG(disable, NULL, HELP_NONE, cmd_disable, 1, 0),
 #if defined(CONFIG_SETTINGS)
@@ -1141,16 +1149,14 @@ SHELL_STATIC_SUBCMD_SET_CREATE(bt_cmds,
 #endif
 #if defined(CONFIG_BT_OBSERVER)
 	SHELL_CMD_ARG(scan, NULL,
-		      "<value: on, passive, off> [filter: dups, nodups] [fal]"
+		      "[start | stop] [filter: dups, nodups] [fal]"
 		      EXT_ADV_SCAN_OPT,
 		      cmd_scan, 2, 4),
 #endif /* CONFIG_BT_OBSERVER */
 #if defined(CONFIG_BT_BROADCASTER)
 	SHELL_CMD_ARG(advertise, NULL,
-		      "<type: off, on, nconn> [mode: discov, non_discov] "
-		      "[filter-accept-list: fal, fal-scan, fal-conn] [identity] [no-name] "
-		      "[name-ad] [appearance] "
-		      "[disable-37] [disable-38] [disable-39]",
+		      "[start | stop]"
+		      "[filter-accept-list: fal, fal-scan, fal-conn] [identity] [no-name] ",
 		      cmd_advertise, 2, 8),
 #if defined(CONFIG_BT_EXT_ADV)
 	SHELL_CMD_ARG(adv-create, NULL, EXT_ADV_PARAM, cmd_adv_create, 2, 11),
@@ -1191,8 +1197,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(bt_cmds,
 		      cmd_security, 1, 2),
 	SHELL_CMD_ARG(bonds, NULL, HELP_NONE, cmd_bonds, 1, 0),
 	SHELL_CMD_ARG(auth, NULL,
-		      "<method: all, input, display, yesno, confirm, "
-		      "oob, status, none>",
+					"<method: all, input, display, yesno, confirm, "
+					 "oob, status, none>",
 		      cmd_auth, 2, 0),
 	SHELL_CMD_ARG(auth-cancel, NULL, HELP_NONE, cmd_auth_cancel, 1, 0),
 	SHELL_CMD_ARG(auth-passkey, NULL, "<passkey>", cmd_auth_passkey, 2, 0),
